@@ -26,3 +26,6 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# Course materials and proposal (local only, never committed)
+refs/
