@@ -165,7 +165,75 @@ def real_data_checks(n: int) -> None:
 
     for i in idx:
         drawing = test[i]
+        U = (drawing.points, drawing.ends)
+        eligible = eligible_points(U[1])
+        uniforms = item_rng(config.EVAL_MASK_SEED, int(i)).random(size=len(eligible))
 
+        check(np.array_equal(uniforms, item_rng(config.EVAL_MASK_SEED, int(i))
+                             .random(size=len(eligible))),
+              "item_rng", f"key {i}: item_rng is not deterministic")
+
+        base_segments = drawn_segments(*U)
+        base_raster = rasterize(*U)
+        base_canonical = canonicalize(*U)
+        c_changes_original += not same_sequence(base_canonical, U)
+
+        previous_J = set()
+        for q in config.EVAL_QS:
+            tag = f"key {i}, q={q:.2f}"
+
+            J = select_points(eligible, uniforms, q)
+            check(previous_J <= set(J), "select_points", f"{tag}: masks not nested")
+
+            previous_J = set(J)
+            if q >= 1.0:
+                check(np.array_equal(J, eligible), "select_points", 
+                      f"{tag}: q=1.0 should select all eligible points")
+
+            D = duplicate(*U, J)
+            F = fragment(*U, J)
+
+            # check if drawing is unchanged
+            check(drawn_segments(*D) == base_segments, 
+                  "duplicate", f"{tag}: duplicate changed the drawing")
+            check(drawn_segments(*F) == base_segments, 
+                  "fragment", f"{tag}: fragment changed the drawing")
+            check(np.array_equal(base_raster, rasterize(*D)), 
+                  "duplicate", f"{tag}: duplicate changed the rasterization")
+            check(np.array_equal(base_raster, rasterize(*F)),
+                  "fragment", f"{tag}: fragment changed the rasterization")
+
+            # paired control: same coords and length, only the end flags differ
+            check(np.array_equal(D[0], F[0]),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment points differ")
+            check(len(D[0]) == len(F[0]) == len(U[0]) + len(J),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment lengths differ")
+            check(int((D[1] != F[1]).sum()) == len(J),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment ends should differ at |J| positions")
+            check(num_strokes(D[1]) == num_strokes(U[1]),
+                  "duplicate/fragment", f"{tag}: duplicate stroke counts differ")
+            check(num_strokes(F[1]) == num_strokes(U[1]) + len(J),
+                  "duplicate/fragment", f"{tag}: fragment stroke counts differ")
+
+            # model input: only the third feature col differs
+            eD, eF = encode(*D), encode(*F)
+            check(np.array_equal(eD[:, :2], eF[:, :2]),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment x/y coords differ")
+            check(int((eD[:, 2] != eF[:, 2]).sum()) == len(J),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment pen states should differ at |J| positions")
+            check(np.array_equal(eD[:, 3:], eF[:, 3:]),
+                  "duplicate/fragment", f"{tag}: duplicate and fragment other features differ")
+
+            # canonicalization makes the three vers identical
+            check(same_sequence(canonicalize(*D), base_canonical), 
+                  "canonicalization", f"{tag}: duplicate not canonical")
+            check(same_sequence(canonicalize(*F), base_canonical),
+                  "canonicalization", f"{tag}: fragment not canonical")
+
+    print(f"{n} test drawings x {len(config.EVAL_QS)} q values checked: all ok.")
+    print(f"    Canonicalization changed {c_changes_original} of the original drawings.")
+
+def coim
 def main() -> None:
     """
     Main function to run hand-made checks.
@@ -175,7 +243,11 @@ def main() -> None:
     args = arg.parse_args()
 
     hand_made_checks()
+    print("Hand-made checks passed.")
+    real_data_checks(args.n)
+    print("Real-data checks passed.")
     print("All checks passed.")
+
     
 if __name__ == "__main__":
     main()
