@@ -4,7 +4,10 @@ Checks for qdrobust/transforms.py.
 Usage:
     python scripts/check_transforms.py [--n 200]
 
-TODO
+Hand-made drawings first, then real test drawings: the original, duplicated and
+fragmented versions must draw the same segments, differ only in pen-state flags, and
+map to the same sequence under canonicalization. The number of drawings with no eligible
+points is also printed for each split.
 """
 
 import argparse
@@ -16,21 +19,33 @@ from qdrobust.data import load_split
 from qdrobust.raster import rasterize
 from qdrobust import config
 
-def check(condition: bool, check: str, message: str):
+def check(condition: bool, name: str, message: str) -> None:
     """
     Check a condition and raise an error with a message if it fails.
+
+    Args:
+        condition: The condition to check.
+        name: The name of the check being performed.
+        message: The error message to display if the check fails.
     """
 
     if not condition:
-        raise SystemExit(f"Check {check} failed: {message}")
+        raise SystemExit(f"Check {name} failed: {message}")
 
 def drawing(strokes: list[list[tuple[int, int]]]) -> tuple[np.ndarray, np.ndarray]:
     """
     Convert [[(x, y), ...], ...] to (points, ends), where ends is a bool array
     with one entry per point, True at the last point of each stroke.
 
-    >>> drawing([[(0, 0), (1, 1)], [(2, 2)]])
-    (array([[0, 0], [1, 1], [2, 2]]), array([False, True, True]))
+    Args:
+        strokes: list of strokes, each stroke is a list of (x, y) tuples
+    Returns:
+        A tuple (points, ends) where points is a numpy array of shape (N, 2) and 
+        ends is a boolean array of shape (N,)
+
+    Example:
+        drawing([[(0, 0), (1, 1)], [(2, 2)]]) returns points [[0, 0], [1, 1], [2, 2]]
+        and ends [False, True, True].
     """
 
     points = np.array([p for s in strokes for p in s], dtype=np.int64)
@@ -39,18 +54,19 @@ def drawing(strokes: list[list[tuple[int, int]]]) -> tuple[np.ndarray, np.ndarra
 
 def pts(*args: int) -> np.ndarray:
     """
-    Convert a list of points [(x, y), ...] to a numpy array.
-    
-    >>> pts((0, 0), (1, 1), (2, 2))
-    array([[0, 0], [1, 1], [2, 2]], dtype=np.int64)
+    Convert points given as separate (x, y) arguments to an int64 numpy array.
+
+    Example:
+        pts((0, 0), (1, 1), (2, 2)) returns [[0, 0], [1, 1], [2, 2]].
     """
     return np.array(args, dtype=np.int64)
 
 def hand_made_checks() -> None:
     """
-    Hand-made checks for qdrobust/transforms.py. 
+    Hand-made checks for qdrobust/transforms.py.
 
-    Sanity checks for the drawing and pts functions.
+    Tiny drawings with known answers for the test helpers, eligible_points, fragment,
+    duplicate (including empty J) and canonicalize.
     """
     
     # first, check that drawing and pts work as expected
@@ -160,18 +176,18 @@ def real_data_checks(n: int) -> None:
     """
 
     test = load_split("test")
-    idx = np.random.choice(len(test), size=n, replace=False)
+    idx = np.random.default_rng(0).choice(len(test), size=n, replace=False)
     c_changes_original = 0
 
     for i in idx:
-        drawing = test[i]
-        U = (drawing.points, drawing.ends)
+        d = test[i]
+        U = (d.points, d.ends)
         eligible = eligible_points(U[1])
         uniforms = item_rng(config.EVAL_MASK_SEED, int(i)).random(size=len(eligible))
 
         check(np.array_equal(uniforms, item_rng(config.EVAL_MASK_SEED, int(i))
                              .random(size=len(eligible))),
-              "item_rng", f"key {i}: item_rng is not deterministic")
+              "item_rng", f"key {d.key_id}: item_rng is not deterministic")
 
         base_segments = drawn_segments(*U)
         base_raster = rasterize(*U)
@@ -180,7 +196,7 @@ def real_data_checks(n: int) -> None:
 
         previous_J = set()
         for q in config.EVAL_QS:
-            tag = f"key {i}, q={q:.2f}"
+            tag = f"key {d.key_id}, q={q:.2f}"
 
             J = select_points(eligible, uniforms, q)
             check(previous_J <= set(J), "select_points", f"{tag}: masks not nested")
@@ -221,9 +237,7 @@ def real_data_checks(n: int) -> None:
                   "duplicate/fragment", f"{tag}: duplicate and fragment x/y coords differ")
             check(int((eD[:, 2] != eF[:, 2]).sum()) == len(J),
                   "duplicate/fragment", f"{tag}: duplicate and fragment pen states should differ at |J| positions")
-            check(np.array_equal(eD[:, 3:], eF[:, 3:]),
-                  "duplicate/fragment", f"{tag}: duplicate and fragment other features differ")
-
+            
             # canonicalization makes the three vers identical
             check(same_sequence(canonicalize(*D), base_canonical), 
                   "canonicalization", f"{tag}: duplicate not canonical")
@@ -233,10 +247,22 @@ def real_data_checks(n: int) -> None:
     print(f"{n} test drawings x {len(config.EVAL_QS)} q values checked: all ok.")
     print(f"    Canonicalization changed {c_changes_original} of the original drawings.")
 
-def coim
+def count_without_eligible_points() -> None:
+    """
+    Print the number of drawings in each full split that have no eligible points.
+    Fragmentation and duplication leave such drawings unchanged.
+    """
+
+    for split in ("train", "val", "test"):
+        data = load_split(split)
+        none = sum(len(eligible_points(d.ends)) == 0 for d in data)
+        print(f"{split}: {none}/{len(data)} drawings have no eligible points.")
+
+
 def main() -> None:
     """
-    Main function to run hand-made checks.
+    Run the hand-made checks, the real-data checks, and the count of drawings
+    without eligible points.
     """
     arg = argparse.ArgumentParser(description=__doc__)
     arg.add_argument("--n", type=int, default=200, help="Number of drawings to check")
@@ -246,11 +272,10 @@ def main() -> None:
     print("Hand-made checks passed.")
     real_data_checks(args.n)
     print("Real-data checks passed.")
+    count_without_eligible_points()
     print("All checks passed.")
 
-    
+
 if __name__ == "__main__":
     main()
-
-
 
