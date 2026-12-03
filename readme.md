@@ -69,10 +69,29 @@ python scripts/train.py main --condition duplication
 python scripts/train.py main --condition boundary
 python scripts/train.py main --condition canonical
 python scripts/train.py main --condition cnn
-python scripts/plot_training.py runs/ordinary/seed*/summary.json --output figures/ordinary_curves.png
+for c in ordinary duplication boundary canonical cnn; do
+  python scripts/plot_training.py runs/$c/seed*/summary.json --output figures/main_${c}_curves.png
+done
 ```
 
 Each run writes `best.pt`, `history.csv`, and `summary.json` under `runs/<condition>/seed<seed>/`. The summary records actual epochs, optimizer updates, runtime, and sample counts. Use a fresh `--runs-dir` when repeating a run.
+
+The reported main runs (all five conditions, seeds 16, 18, and 20) used Python 3.14.4, PyTorch 2.15.0+cu132, NumPy 2.5.4, and an NVIDIA GeForce RTX 5090 with `--device cuda`. These differ from the pilot environment above and from the versions pinned in `requirements.txt`, so a rerun may not match them exactly. All three CNN runs reached the 50-epoch cap.
+
+Training curves: [ordinary](figures/main_ordinary_curves.png) · [duplication](figures/main_duplication_curves.png) · [boundary](figures/main_boundary_curves.png) · [canonical](figures/main_canonical_curves.png) · [CNN](figures/main_cnn_curves.png)
+
+
+## Evaluate the trained models
+
+Evaluation reads every finished run under `runs/` and scores it on the original drawings and on paired duplication and added-boundary variants at q = 0.10, 0.25, 0.50, and 1.00. It reports accuracy, macro-F1, accuracy drop, prediction flips, new-error rate, and the duplication/boundary disagreement B(q), with the mean and sample standard deviation across seeds.
+
+```sh
+python scripts/check_evaluate.py
+python scripts/evaluate.py --split val     # while debugging
+python scripts/evaluate.py --split test    # final numbers
+```
+
+Per-drawing predictions go to `results/predictions/<split>/`, which Git ignores. Recorded results: test [table](results/eval_test.md) · [all metrics](results/eval_test.json), validation [table](results/eval_val.md) · [all metrics](results/eval_val.json). [Evaluation code](qdrobust/evaluate.py) · [Command-line entry point](scripts/evaluate.py) · [Checks](scripts/check_evaluate.py)
 
 
 ## Dataset from Google Creative Lab

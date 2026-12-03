@@ -46,8 +46,10 @@ def plot(runs, title, output):
             axis.spines[["top", "right"]].set_visible(False)
             axis.xaxis.set_major_locator(MaxNLocator(5, integer=True))
             axis.set_xlim(0.8, max(epochs) + 0.3)
+        condition = settings["condition"]
+        name = "CNN" if condition == "cnn" else condition.capitalize()
         axes[0, column].set_title(
-            f"{settings['condition'].capitalize()} · seed {settings['seed']}\n"
+            f"{name} · seed {settings['seed']}\n"
             f"LR {settings['lr']:g}   |   dropout {settings['dropout']:.2f}",
             loc="left",
             fontsize=10,

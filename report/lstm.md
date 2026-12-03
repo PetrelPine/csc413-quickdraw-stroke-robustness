@@ -33,4 +33,22 @@ We used seed 16 to compare four learning-rate and dropout combinations. We selec
 
 *Figure 2. Dashed lines show training metrics accumulated during optimization with dropout active. Solid lines show clean validation metrics evaluated at the end of each epoch. Dots mark the checkpoint selected by validation loss within each run.*
 
-At both dropout rates, learning rate 0.001 gave lower validation loss than 0.0003. At 0.001, changing dropout from 0.10 to 0.20 lowered loss by 0.0324 while changing accuracy by one drawing out of 1,000. We froze learning rate **0.001** and dropout **0.20** for the LSTM comparisons. All four reached their lowest observed validation loss at the ten-epoch cap. These single-seed measurements establish the pilot choice. Robustness and variation across seeds require the full comparison runs.
+At both dropout rates, learning rate 0.001 gave lower validation loss than 0.0003. At 0.001, changing dropout from 0.10 to 0.20 lowered loss by 0.0324 while changing accuracy by one drawing out of 1,000. We froze learning rate **0.001** and dropout **0.20** for the LSTM comparisons. All four reached their lowest observed validation loss at the ten-epoch cap. These single-seed measurements establish the pilot choice. The full comparison runs below measure variation across seeds.
+
+
+## Main runs
+
+Each of the four LSTM conditions was trained on all 40,000 training originals with seeds 16, 18, and 20, using the frozen learning rate and dropout. The runs used Python 3.14.4, PyTorch 2.15.0, and an NVIDIA GeForce RTX 5090; the pilot above used PyTorch 2.5.1 on a CPU. All twelve runs stopped early, before the 50-epoch cap.
+
+| Condition   | Best epoch (seeds 16, 18, 20) | Validation cross-entropy | Validation accuracy |
+|-------------|------------------------------:|-------------------------:|--------------------:|
+| Ordinary    |                    29, 32, 29 |          0.312 &plusmn; 0.007 |      90.36 &plusmn; 0.29% |
+| Duplication |                    38, 40, 27 |          0.284 &plusmn; 0.011 |      91.25 &plusmn; 0.45% |
+| Boundary    |                    36, 34, 39 |          0.280 &plusmn; 0.007 |      91.43 &plusmn; 0.16% |
+| Canonical   |                    30, 25, 28 |          0.312 &plusmn; 0.002 |      90.19 &plusmn; 0.29% |
+
+*Table: Checkpoint with the lowest clean validation loss in each run; mean &plusmn; sample standard deviation across seeds. Canonical validation inputs are canonicalized. Because validation selected the checkpoints, these are not test results; see the [test results](../results/eval_test.md).*
+
+![Training and clean validation cross-entropy and accuracy for the three ordinary-LSTM main runs](../figures/main_ordinary_curves.png)
+
+*Figure 3. Ordinary LSTM, seeds 16, 18, and 20. Lines and dots as in Figure 2. Curves for the other conditions: [duplication](../figures/main_duplication_curves.png), [boundary](../figures/main_boundary_curves.png), [canonical](../figures/main_canonical_curves.png).*
