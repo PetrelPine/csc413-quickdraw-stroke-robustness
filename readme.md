@@ -36,6 +36,53 @@ Can a classifier change its prediction when a stroke is split at a shared endpoi
 | CNN baseline    | Uses three convolutional layers, global average pooling, dropout, and a ten-class head with 93,962 trainable parameters in total. [CNN](qdrobust/cnn.py)                                                                                                               |
 | Verification    | Checks that paired transformations produce identical rasters. Model checks cover layer shapes, parameter count, dropout behavior, and identical evaluation logits for identical rasters. [Raster checks](scripts/check_raster.py) · [CNN checks](scripts/check_cnn.py) |
 
+## Data
+
+40,000 training, 5,000 validation and 5,000 test drawings were used for the training dataset across the 10 categories, after cleaning.
+
+## Cleaning and Exclusions
+
+| Exclusion reason | Count |
+|---|---:|
+| Too long (> 512 points) | 92 |
+| Same-label duplicate | 74 |
+| Conflicting-label duplicate | 15 |
+| Empty, malformed or out-of-range | 0 |
+| **Total excluded** | **181 of 1,516,243 (0.012%)** |
+
+Per-category counts: [results/exclusions.md](results/exclusions.md) · Raw counts: [splits/filter_counts.json](splits/filter_counts.json) · Code: [qdrobust/data.py](qdrobust/data.py)
+
+### Train/validation/test split
+
+ MD5 hash of key_id, mod 10 → buckets 0–7 train, 8 validation, 9 test; hashing was needed (raw ids are even, so plain mod 10 left the test set empty); then the first 4,000 / 500 / 500 per category, sorted by key_id.
+
+Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/data.py). Selected ids: [splits/](splits/) · Checks: [scripts/check_data.py](scripts/check_data.py)
+
+### Summary statistics (40,000 training drawings)
+
+| Quantity | Mean | Median | 95th percentile | Range |
+|---|---:|---:|---:|---:|
+| Points per drawing | 47.70 | 45 | 83 | 2–485 |
+| Strokes per drawing | 5.68 | 5 | 13 | 1–144 |
+| Eligible split locations | 36.34 | 34 | 65 | 0–481 |
+
+| airplane | apple | bicycle | bird | car | cat | chair | dog | fish | flower |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 3 | 7 | 6 | 4 | 10 | 5 | 7 | 3 | 3 |
+
+*Median strokes per drawing, by category.*
+Stroke counts vary a lot by category (3 for apple, fish, flower vs. 10 for cat), and 10 drawings have no eligible split location, so they stay unchanged and are counted separately.
+
+![Sequence lengths and stroke counts by category for the 40,000 training drawings](figures/eda_4000.png)
+
+The left panel showcases number of drawings with a specific number of points per drawing, the right gives a boxplot with the quartiles for the strokes per drawing based on the 10 categories.
+
+Full statistics: [results/eda_4000.json](results/eda_4000.json)
+
+### Representation
+
+Each point becomes (Δx/255, Δy/255, stroke-end flag), with displacements kept across pen lifts. Encoder: [qdrobust/transforms.py](qdrobust/transforms.py)
+
 
 ## Reproduce from the repository root
 
