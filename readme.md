@@ -38,9 +38,9 @@ Can a classifier change its prediction when a stroke is split at a shared endpoi
 
 ## Data
 
-40,000 training, 5,000 validation and 5,000 test drawings were used for the training dataset across the 10 categories, after cleaning.
+40,000 training, 5,000 validation and 5,000 test drawings were used for the dataset across the 10 categories, after cleaning.
 
-## Cleaning and Exclusions
+### Cleaning and Exclusions
 
 | Exclusion reason | Count |
 |---|---:|
@@ -54,7 +54,7 @@ Per-category counts: [results/exclusions.md](results/exclusions.md) · Raw count
 
 ### Train/validation/test split
 
-The identifier was hashed with MD5, taken modulo 10, with groups 0-7 for training, 8 for validation, and 9 for testing, then the first 4,000 / 500 / 500 per category was sorted by key_id.
+The identifier was hashed with MD5, taken modulo 10, with groups 0-7 for training, 8 for validation, and 9 for testing. Raw ids are even, so plain modulo 10 leaves the test set empty. The first 4,000 / 500 / 500 per category was selected in order of key_id.
 
 Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/data.py). Selected ids: [splits/](splits/) · Checks: [scripts/check_data.py](scripts/check_data.py)
 
