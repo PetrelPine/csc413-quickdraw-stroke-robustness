@@ -54,7 +54,7 @@ Per-category counts: [results/exclusions.md](results/exclusions.md) · Raw count
 
 ### Train/validation/test split
 
- MD5 hash of key_id, mod 10 → buckets 0–7 train, 8 validation, 9 test; hashing was needed (raw ids are even, so plain mod 10 left the test set empty); then the first 4,000 / 500 / 500 per category, sorted by key_id.
+The identifier was hashed with MD5, taken modulo 10, with groups 0-7 for training, 8 for validation, and 9 for testing, then the first 4,000 / 500 / 500 per category was sorted by key_id.
 
 Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/data.py). Selected ids: [splits/](splits/) · Checks: [scripts/check_data.py](scripts/check_data.py)
 
@@ -71,7 +71,8 @@ Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/dat
 | 4 | 3 | 7 | 6 | 4 | 10 | 5 | 7 | 3 | 3 |
 
 *Median strokes per drawing, by category.*
-Stroke counts vary a lot by category (3 for apple, fish, flower vs. 10 for cat), and 10 drawings have no eligible split location, so they stay unchanged and are counted separately.
+
+Median stroke counts vary across categories, from 3 for apple, flower and fish to 10 for cat. 10 of the 40,000 drawings have no eligible split location, so they stay untouched and are counted separately.
 
 ![Sequence lengths and stroke counts by category for the 40,000 training drawings](figures/eda_4000.png)
 
