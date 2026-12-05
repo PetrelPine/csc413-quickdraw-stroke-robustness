@@ -142,6 +142,27 @@ python scripts/evaluate.py --split test    # final numbers
 Per-drawing predictions go to `results/predictions/<split>/`, which Git ignores. Recorded results: test [table](results/eval_test.md) · [all metrics](results/eval_test.json), validation [table](results/eval_val.md) · [all metrics](results/eval_val.json). [Evaluation code](qdrobust/evaluate.py) · [Command-line entry point](scripts/evaluate.py) · [Checks](scripts/check_evaluate.py)
 
 
+## Analyze the test results
+
+Run these after the test evaluation. The bootstrap, breakdown, and error scripts read the per-drawing predictions in `results/predictions/test/`.
+
+```sh
+python scripts/bootstrap.py       # paired 95% intervals for differences between conditions
+python scripts/breakdown.py       # accuracy by category, point-count bin, and stroke-count bin
+python scripts/plot_errors.py     # confusion matrices and error examples
+python scripts/plot_results.py    # accuracy against the selection rate q
+python scripts/split_counts.py    # realized split counts and unchanged-drawing fractions
+```
+
+| Script | Output |
+|---|---|
+| [bootstrap.py](scripts/bootstrap.py) | [Bootstrap intervals](results/bootstrap_test.md), from 10,000 resamples of the test drawings |
+| [breakdown.py](scripts/breakdown.py) | [Accuracy by group](results/breakdown_test.md) |
+| [plot_errors.py](scripts/plot_errors.py) | [Confusion matrices](figures/confusion_test.png) · [Error examples](figures/error_examples.png), chosen to show failures rather than sampled at random |
+| [plot_results.py](scripts/plot_results.py) | [Accuracy against q](figures/accuracy_vs_q.png) |
+| [split_counts.py](scripts/split_counts.py) | [Split counts](results/split_counts_test.md) |
+
+
 ## Dataset from Google Creative Lab
 
 Drawings come from Google Creative Lab's Quick, Draw! Dataset under CC BY 4.0. The project filters and partitions simplified strokes, encodes normalized displacements, and constructs paired boundary and duplication variants and raster inputs. [Dataset](https://github.com/googlecreativelab/quickdraw-dataset) · [License](https://creativecommons.org/licenses/by/4.0/)
