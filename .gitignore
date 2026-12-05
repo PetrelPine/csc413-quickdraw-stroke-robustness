@@ -19,6 +19,7 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+env/
 .ipynb_checkpoints/
 
 # OS / editor
