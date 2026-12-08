@@ -1,42 +1,74 @@
 # QuickDraw stroke-boundary robustness
 
-Can a classifier change its prediction when a stroke is split at a shared endpoint and the drawing looks identical? This project compares an ordinary stroke-sequence LSTM with duplication-only augmentation, boundary augmentation, canonical preprocessing, and a raster CNN on ten QuickDraw categories.
+Can a classifier change its prediction when a stroke is split at a shared endpoint and the drawing looks identical? We build a **stroke-sequence LSTM classifier** for ten QuickDraw categories (airplane, apple, bicycle, bird, car, cat, chair, dog, fish, flower) and test whether its predictions survive added pen-stroke boundaries. The same LSTM is trained under four conditions: ordinary training, duplication-only augmentation, boundary augmentation, and canonical preprocessing. A raster CNN, which sees only the image, is the boundary-invariant baseline.
+
+**Headline result.** Splitting every eligible stroke point drops the ordinary LSTM from 89.9% to 26.0% test accuracy. Training with added boundaries keeps it at 87.3% with no loss on original drawings. Canonical preprocessing removes the problem entirely.
 
 
-## Deliverables
+## Model
 
-| P1 Deliverables            | Behavior and files                                                                                                                                                                                                                                                                          |
-|----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Data download and cleaning | Downloads the simplified drawings, validates stroke coordinates, and removes duplicates. The exclusion table records 181 exclusions among 1,516,243 loaded records. [Preparation script](scripts/prepare_data.py) · [Cleaning code](qdrobust/data.py) · [Exclusions](results/exclusions.md) |
-| Dataset splits             | Assigns drawings to splits by ID and records the selected originals in manifests covering 40,000 training, 5,000 validation, and 5,000 test drawings. [Manifests](splits/)                                                                                                                  |
-| Feature representation     | Encodes each point as its horizontal and vertical displacement divided by 255, plus a stroke-end flag. [Encoder](qdrobust/transforms.py)                                                                                                                                                    |
-| Exploratory data analysis  | Summarizes point counts, stroke counts, and eligible split locations across all 40,000 training drawings. [EDA results](results/eda_4000.json) · [EDA figure](figures/eda_4000.png)                                                                                                         |
-| Verification               | Checks split sizes, ID uniqueness, agreement with the manifests, and reconstruction of coordinates from the encoded displacements. [Data checks](scripts/check_data.py)                                                                                                                     |
+### Architecture and forward pass
 
-| P2 Deliverables                 | Behavior and files                                                                                                                                                                                                                                                                                                                              |
-|---------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Shared LSTM                     | Two packed, forward LSTM layers, 128 hidden units each, and a ten-class head using each drawing's last valid state. [Model](qdrobust/lstm.py) · [Architecture figure](figures/lstm_architecture.svg)                                                                                                                                            |
-| Shared training pipeline        | A single trainer handles all four LSTM conditions and the existing raster CNN. It controls seeded initialization, minibatch order, condition-specific views, clean validation, bias-exempt AdamW decay, gradient clipping, early stopping, and best checkpoints. [Trainer](qdrobust/training.py) · [Command-line entry point](scripts/train.py) |
-| Pilot tuning                    | Four ordinary-LSTM fits used the same class-balanced subset, seed 16, and ten-epoch budget. Each processed 2,560 training originals per epoch and was scored on 1,000 clean validation originals. The winning cross-entropy was 1.8940. [Frozen selection and all 40 epoch records](results/lstm_pilot.json)                                    |
-| Training curves and report text | Loss and accuracy curves cover training and clean validation for every candidate. The plotting script also accepts full-run histories. [Curves](figures/lstm_pilot_curves.png) · [Plotting script](scripts/plot_training.py) · [Report section](report/lstm.md)                                                                                 |
-| Verification                    | Checks cover parameter count, optimizer groups, padding invariance, unsorted batch order, transformed sequences longer than 512 points, and reloading pilot checkpoints. [LSTM checks](scripts/check_lstm.py)                                                                                                                                   |
+![LSTM and raster CNN architectures](figures/architecture.png)
 
-| P3 Deliverables        | Behavior and files                                                                                                                                                                                                                                             |
-|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Paired transformations | Duplicates the same interior points in both variants. Fragmentation also marks the first copy as a stroke end, giving the pair identical coordinates and lengths. [Transforms](qdrobust/transforms.py)                                                         |
-| Canonicalization       | Joins consecutive strokes that share an endpoint and collapses repeated coordinates within a stroke. [Canonicalization code](qdrobust/transforms.py)                                                                                                           |
-| Training views         | Uses the run seed, epoch, and drawing index to give duplication and boundary augmentation the same point mask and the same decision about whether to transform the drawing. [Training views](qdrobust/variants.py)                                             |
-| Evaluation masks       | Shares point masks across models and seeds. Increasing the selection rate retains the points selected at lower rates. [Evaluation variants](qdrobust/variants.py)                                                                                              |
-| Verification           | Checks on hand-built and real drawings confirm that the variants preserve drawn segments and rasters and produce identical sequences after canonicalization. [Transform checks](scripts/check_transforms.py) · [Paired-view checks](scripts/check_variants.py) |
+*(a) The LSTM used by the ordinary, duplication, boundary and canonical conditions. (b) The raster CNN baseline. Generated by [plot_architecture.py](scripts/plot_architecture.py), which reads the parameter counts from the models themselves.* [LSTM code](qdrobust/lstm.py), [CNN code](qdrobust/cnn.py)
 
-| P4 Deliverables | Behavior and files                                                                                                                                                                                                                                                     |
-|-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Rasterization   | Draws each stroke on a binary 256 x 256 canvas and averages 4 x 4 blocks to produce the CNN’s 64 x 64 input. [Rasterizer](qdrobust/raster.py)                                                                                                                          |
-| Raster examples | Shows one rasterized drawing from each of the ten categories. [Example figure](figures/raster_examples.png)                                                                                                                                                            |
-| CNN baseline    | Uses three convolutional layers, global average pooling, dropout, and a ten-class head with 93,962 trainable parameters in total. [CNN](qdrobust/cnn.py)                                                                                                               |
-| Verification    | Checks that paired transformations produce identical rasters. Model checks cover layer shapes, parameter count, dropout behavior, and identical evaluation logits for identical rasters. [Raster checks](scripts/check_raster.py) · [CNN checks](scripts/check_cnn.py) |
+The forward pass for one drawing with T points (after any transformation) works as follows:
+
+1. **Encode.** Each point t becomes u_t = (Δx/255, Δy/255, b_t). Here Δx and Δy are the displacement from the previous point, with the first point measured from (0, 0). b_t = 1 marks the last point of a stroke. Displacements across pen lifts are kept.
+2. **Pack.** A minibatch is zero-padded and packed by true length, so padding adds no recurrent steps.
+3. **LSTM layer 1** (3 → 128) reads u_1, …, u_T. At each step the input, forget and output gates and the candidate update the cell state c_t and hidden state h_t. States start at zero for each drawing and carry across pen lifts.
+4. **Dropout** (p = 0.20) is applied to the layer-1 outputs.
+5. **LSTM layer 2** (128 → 128) reads them. Its hidden state at the last valid step T, h_T, summarizes the drawing.
+6. **Head.** h_T passes through dropout (p = 0.20) and a linear layer 128 → 10, giving one logit per category. Training minimizes cross-entropy, and prediction takes the argmax (softmax gives probabilities).
+
+The **raster CNN** ([code](qdrobust/cnn.py), [rasterizer](qdrobust/raster.py)) works as follows:
+1. Draws the strokes on a binary 256 × 256 canvas.
+2. Averages 4 × 4 blocks to a 1 × 64 × 64 image.
+3. Applies three 3 × 3 convolutions (1 → 32 → 64 → 128, ReLU, 2 × 2 max pooling after the first two).
+4. Applies global average pooling, dropout 0.20, and a linear layer 128 → 10.
+
+All variants of a drawing produce the same image, so the CNN's predictions cannot change.
+
+### Parameter count
+
+An LSTM layer with input size *d* and hidden size *h* has four gates. Each gate has an input weight matrix (h × d), a recurrent weight matrix (h × h), and two bias vectors (PyTorch keeps separate input and recurrent biases). In total: 4 × (h × d + h × h + 2h).
+
+| LSTM part | Calculation | Parameters |
+|---|---|---:|
+| Layer 1 (3 → 128) | 4 × (128 × 3 + 128 × 128 + 2 × 128) | 68,096 |
+| Layer 2 (128 → 128) | 4 × (128 × 128 + 128 × 128 + 2 × 128) | 132,096 |
+| Linear head (128 → 10) | 128 × 10 + 10 | 1,290 |
+| **Total** | | **201,482** |
+
+| CNN part | Calculation | Parameters |
+|---|---|---:|
+| Conv 1 (1 → 32, 3 × 3) | 32 × 1 × 9 + 32 | 320 |
+| Conv 2 (32 → 64, 3 × 3) | 64 × 32 × 9 + 64 | 18,496 |
+| Conv 3 (64 → 128, 3 × 3) | 128 × 64 × 9 + 128 | 73,856 |
+| Linear head (128 → 10) | 128 × 10 + 10 | 1,290 |
+| **Total** | | **93,962** |
+
+Dropout and pooling have no parameters. Both counts are checked in [check_lstm.py](scripts/check_lstm.py) and [check_cnn.py](scripts/check_cnn.py).
+
+### Examples from the test set
+
+![One correctly and one incorrectly classified test drawing](figures/readme_examples.png)
+
+*Boundary-augmented LSTM (seed 16) on two original test drawings, picked at random from its correct and incorrect predictions.*
+
+The fish is a single closed outline with a tail, which is typical of the category, and is classified correctly. The chair is drawn as many short, scattered, overlapping strokes with no clear seat or legs. It has many strokes, like the dog drawings (median 7 strokes, versus 5 for chairs), and the model predicts dog. Drawings with 8 or more strokes are the hardest group for every model: 84.8% accuracy for this model, versus 95.6% for 1–3 strokes.
+
+For failures caused by added boundaries alone, see the [error examples](figures/error_examples.png). Each of those ten drawings is classified correctly by the ordinary LSTM before splitting and wrongly after it.
+
 
 ## Data
+
+### Source
+
+The drawings come from Google Creative Lab's [Quick, Draw! Dataset](https://github.com/googlecreativelab/quickdraw-dataset), released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It contains about 50 million drawings from an online game in which players had 20 seconds to draw a prompted object. We use the *simplified* drawings: strokes keep their order, timing is removed, and coordinates are scaled to integers in [0, 255]. Each label is the prompt the player was given, so some drawings are ambiguous or off-prompt. The data is not stored in this repository. [scripts/prepare_data.py](scripts/prepare_data.py) downloads it.
+
+### Size
 
 40,000 training, 5,000 validation and 5,000 test drawings were used for the dataset across the 10 categories, after cleaning.
 
@@ -50,13 +82,13 @@ Can a classifier change its prediction when a stroke is split at a shared endpoi
 | Empty, malformed or out-of-range | 0 |
 | **Total excluded** | **181 of 1,516,243 (0.012%)** |
 
-Per-category counts: [results/exclusions.md](results/exclusions.md) · Raw counts: [splits/filter_counts.json](splits/filter_counts.json) · Code: [qdrobust/data.py](qdrobust/data.py)
+Per-category counts: [results/exclusions.md](results/exclusions.md); raw counts: [splits/filter_counts.json](splits/filter_counts.json); code: [qdrobust/data.py](qdrobust/data.py)
 
 ### Train/validation/test split
 
 The identifier was hashed with MD5, taken modulo 10, with groups 0-7 for training, 8 for validation, and 9 for testing. Raw ids are even, so plain modulo 10 leaves the test set empty. The first 4,000 / 500 / 500 per category was selected in order of key_id.
 
-Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/data.py). Selected ids: [splits/](splits/) · Checks: [scripts/check_data.py](scripts/check_data.py)
+Implemented in `split_of` and `build_dataset` in [qdrobust/data.py](qdrobust/data.py). Selected ids: [splits/](splits/); checks: [scripts/check_data.py](scripts/check_data.py)
 
 ### Summary statistics (40,000 training drawings)
 
@@ -83,6 +115,205 @@ Full statistics: [results/eda_4000.json](results/eda_4000.json)
 ### Representation
 
 Each point becomes (Δx/255, Δy/255, stroke-end flag), with displacements kept across pen lifts. Encoder: [qdrobust/transforms.py](qdrobust/transforms.py)
+
+### Transformations and augmentation
+
+All transformations work on the stroke points before encoding ([transforms](qdrobust/transforms.py), [training and evaluation views](qdrobust/variants.py)). An **eligible point** is an interior stroke point, neither the first nor the last point of a stroke.
+
+| Transformation | What it does | What it keeps |
+|---|---|---|
+| Fragmentation F_J | Splits strokes at the selected points J. Each selected point is duplicated: the first copy ends a stroke and the second starts the next one. | Every drawn segment and the image |
+| Duplication control D_J | Duplicates the same points without adding boundaries | Every drawn segment, the image, and the same coordinates and length as F_J. Only the stroke-end flags differ. |
+| Canonicalization C | Joins consecutive strokes whose endpoints are exactly equal, then removes consecutive repeated points within a stroke | C(U) = C(D_J(U)) = C(F_J(U)) |
+
+**Training conditions:**
+- **Ordinary** trains on the original drawings.
+- **Duplication** and **boundary** augmentation replace each original with D_J(U) or F_J(U) with probability 0.5. Each eligible point enters J independently with probability q = 0.25.
+  - The mask and the decision to transform a drawing are drawn again each epoch from a generator keyed by (seed, epoch, drawing), so both conditions see identical masks.
+- **Canonical** applies C to every input in training, validation and test. It changes 843 of the 5,000 original test drawings (17%).
+- **Raster CNN** trains on images of the original drawings.
+
+**Test variants:** each test drawing gets five random masks at q ∈ {0.10, 0.25, 0.50, 1.00} (one at q = 1, where every eligible point is selected). Masks are shared by all models and seeds and nested in q. They add 3.6, 9.1, 18.2 and 36.4 split points per drawing on average ([split counts](results/split_counts_test.md)).
+
+
+## Training
+
+### Training curves
+
+![Training and validation curves of the boundary-augmented LSTM](figures/main_boundary_curves.png)
+
+*Boundary-augmented LSTM, the strongest sequence model, seeds 16, 18 and 20. Dashed lines are training loss and accuracy (dropout on, augmented views). Solid lines are clean validation. Dots mark the checkpoint with the lowest validation loss.*
+
+The other conditions: [ordinary](figures/main_ordinary_curves.png), [duplication](figures/main_duplication_curves.png), [canonical](figures/main_canonical_curves.png), [CNN](figures/main_cnn_curves.png).
+
+| Condition | Best epochs (seeds 16, 18, 20) | Validation cross-entropy | Validation accuracy |
+|---|---:|---:|---:|
+| Ordinary | 29, 32, 29 | 0.311 ± 0.007 | 90.36 ± 0.29% |
+| Duplication | 38, 40, 27 | 0.284 ± 0.011 | 91.25 ± 0.45% |
+| Boundary | 36, 34, 39 | 0.280 ± 0.007 | 91.43 ± 0.16% |
+| Canonical | 30, 25, 28 | 0.312 ± 0.002 | 90.19 ± 0.29% |
+| Raster CNN | 50, 50, 49 | 0.375 ± 0.003 | 88.93 ± 0.24% |
+
+*Mean ± sample standard deviation across seeds, at the checkpoint with the lowest clean validation loss.*
+
+All twelve LSTM runs stopped early. All three CNN runs reached the 50-epoch cap with validation loss still falling slowly.
+
+### Settings and hyperparameter tuning
+
+**Fixed settings** (all models):
+- AdamW, betas (0.9, 0.999), ε = 1e-8, weight decay 1e-4 on weights only (not biases)
+- Batch size 128, gradient-norm clipping at 1
+- At most 50 epochs, early stopping after 8 epochs without a lower clean validation loss; the best checkpoint is kept
+- Seeds 16, 18 and 20. Within a seed, the four LSTM conditions share initial weights and the order of drawings.
+
+**Tuned settings.** We tuned the learning rate and the dropout rate with a pilot on the ordinary LSTM:
+- Grid: learning rate {3e-4, 1e-3} × dropout {0.10, 0.20}
+- Data: a class-balanced subset of 256 training and 100 validation drawings per category
+- Seed 16, ten epochs
+- Selection: lowest clean validation cross-entropy
+
+We froze the winner for every LSTM condition and reused the same values for the CNN. Tuning used only validation data; the test set was evaluated once, after all training.
+
+| Learning rate | Dropout | Best epoch | Validation cross-entropy | Validation accuracy |
+|---:|---:|---:|---:|---:|
+| 0.0003 | 0.10 | 10 | 2.0318 | 25.9% |
+| 0.0003 | 0.20 | 10 | 2.0083 | 26.3% |
+| 0.0010 | 0.10 | 10 | 1.9264 | 33.2% |
+| **0.0010** | **0.20** | **10** | **1.8940** | **33.3%** |
+
+[Pilot curves](figures/lstm_pilot_curves.png), [Pilot records](results/lstm_pilot.json)
+
+
+## Results
+
+### Measures
+
+All numbers are on the 5,000 test drawings, as mean ± sample standard deviation over the three seeds.
+- **Accuracy** on the original drawings and on each variant. Macro-F1 is also recorded; the classes are balanced, so on original drawings it is within 0.1 points of accuracy.
+- **Prediction flips:** f(F_J(U)) ≠ f(U).
+- **New-error rate:** correct on the original, wrong after splitting.
+- **B(q):** the fraction of drawings where the predictions on D_J(U) and F_J(U) differ. These two inputs differ only in their stroke-end flags, so B(q) isolates the effect of the boundaries.
+- **Paired bootstrap 95% intervals** for differences between conditions: 10,000 resamples of the test drawings.
+
+### Quantitative results
+
+| Condition | Original | Split, q = 0.25 | Split, q = 1 | Control D_J, q = 1 | B(0.25) | B(1) |
+|---|---:|---:|---:|---:|---:|---:|
+| Ordinary | 89.9 ± 0.5 | 68.2 ± 1.9 | 26.0 ± 3.1 | 50.0 ± 2.3 | 30.9 ± 1.5 | 74.8 ± 5.3 |
+| Duplication | 90.8 ± 0.4 | 72.4 ± 1.2 | 25.0 ± 3.7 | 82.6 ± 1.5 | 25.7 ± 1.3 | 74.5 ± 3.9 |
+| Boundary | 90.9 ± 0.2 | 90.2 ± 0.3 | 87.3 ± 0.9 | 56.8 ± 4.7 | 7.2 ± 0.4 | 42.2 ± 4.0 |
+| Canonical | 89.9 ± 0.1 | 89.9 ± 0.1 | 89.9 ± 0.1 | 89.9 ± 0.1 | 0.0 | 0.0 |
+| Raster CNN | 88.1 ± 0.3 | 88.1 ± 0.3 | 88.1 ± 0.3 | 88.1 ± 0.3 | 0.0 | 0.0 |
+
+*Test accuracy (%) and B(q) (%). All q values and metrics: [eval_test.md](results/eval_test.md).*
+
+![Test accuracy against the selection rate q](figures/accuracy_vs_q.png)
+
+**Original drawings:**
+- Every condition reaches 88–91% (chance is 10%).
+- Boundary augmentation costs nothing: +1.0 point over ordinary training (95% interval [+0.5, +1.5]) and +0.1 over duplication augmentation ([−0.4, +0.5]).
+
+**Added boundaries:**
+- The ordinary LSTM collapses even though the drawings look identical. At q = 1, 73.7% of its predictions flip.
+- Duplication augmentation does not help at q = 1 (25.0%).
+- Boundary augmentation holds 87.3%, which is +62.3 points over duplication augmentation on the same drawings ([+61.1, +63.5]).
+
+**The control:**
+- The ordinary LSTM scores 50.0% on D_J(U) but 26.0% on F_J(U), so the stroke-end flags alone change most predictions (B(1) = 74.8%).
+- Each augmentation helps only on what it was trained on. Boundary augmentation drops to 56.8% on the control and still has B(1) = 42.2%, so it is robust to boundaries without being invariant to them.
+
+**Canonical preprocessing and the CNN** are invariant by construction:
+- Canonical preprocessing matches ordinary clean accuracy and beats boundary augmentation by 2.6 points at q = 1 ([+2.0, +3.2]).
+- The CNN is 1.8 points below the ordinary LSTM on original drawings, mostly on dog and cat.
+
+All intervals: [bootstrap_test.md](results/bootstrap_test.md). By category and drawing complexity: [breakdown_test.md](results/breakdown_test.md).
+
+### Qualitative results
+
+![Confusion matrices](figures/confusion_test.png)
+
+*Row-normalized test confusion matrices (%). Left: ordinary LSTM on original drawings. Middle: ordinary LSTM at q = 1. Right: boundary augmentation at q = 1.*
+
+- **Original drawings:** the most common errors are cat ↔ dog mix-ups, and dog (77.5%) and bird (78.5%) are the hardest categories.
+- **Fully split drawings (ordinary LSTM):** 53% of all test drawings are labeled bird, and apple, dog and fish fall below 2% accuracy.
+- **Boundary augmentation:** the diagonal comes back, and every category stays at or above 72.7%.
+
+Drawings with more points lose the most under splitting, since they have more points that can be split. In the [error examples](figures/error_examples.png), boundary augmentation gets 8 of the 10 drawings right.
+
+### Why these results are reasonable
+
+- **The task.** Ten-way classification of quick, often ambiguous doodles, whose labels record the game's prompt rather than a checked label.
+- **Clean accuracy.** The models reach about 90% with only 201k parameters and 4,000 training drawings per class. The remaining errors concentrate on genuinely similar animals (cat, dog, bird) and on complex, many-stroke drawings, where drawings are also hard for a human to name.
+- **The robustness failure is expected from the input.** The stroke-end flag is one of the LSTM's three inputs, so changing it changes every later hidden state. At q = 1 every stroke becomes a run of two-point pieces, a pattern never seen in training, and the model falls back on a default label (bird).
+- **The fix behaves as designed.** Boundary augmentation shows this pattern in training and fixes most of the failure. Its lower score on the duplication control matches its training data: there, a duplicated point always came with a boundary.
+- **The invariant references agree.** The canonical model and the CNN are invariant by construction, and their measured flip rates are exactly zero.
+
+
+## Ethical considerations
+
+**A use that could raise ethical issues:**
+- **The setting.** Recognizing user sketches in a game, a drawing or learning app, or an accessibility tool.
+- **Who is affected.** Our results show that the sequence model's answer depends on how a drawing was made, not only on what it looks like. Users whose habits create more pen lifts would get more errors and have to redraw or correct labels more often. This could include young children, people with tremor or motor impairments, or people using touchscreens with lifting gestures.
+- **Interface requirements.**
+  - The classifier must pick one of ten labels even for an object outside these categories. An interface should list the categories and let users correct mistakes.
+  - A wrong prediction should never be presented as a judgment of someone's drawing ability.
+
+**Limitations of the model:**
+- **Exact joins only.** Our splits meet at exactly the same point. Real pen lifts can leave gaps, overlap or retrace, and neither the augmentation nor canonical preprocessing covers that.
+- **Narrow scope.** We studied one recurrent architecture, ten categories, one training rate (q = 0.25) and three seeds.
+- **Partial robustness.** The boundary-augmented model is robust but not invariant (B(1) = 42%).
+
+**Limitations of the training data:**
+- **Who drew it.** QuickDraw comes from people who played an online game, with timed, low-effort drawings and labels that record the prompt. Ambiguous or off-prompt drawings are included as-is.
+- **Demographics.** Players are not representative of all users, and we did not measure accuracy differences between groups.
+- **Privacy.** The raw records include country codes and timestamps. We never use them as features, and the repository shares code and drawing IDs instead of the data.
+- **Content.** Displayed examples were checked for inappropriate content.
+
+
+## Authors
+
+| Member | Contributions |
+|---|---|
+| Adriana Gaydov | Paired transformations, training and evaluation views, and canonicalization ([transforms.py](qdrobust/transforms.py), [variants.py](qdrobust/variants.py) and their checks); evaluation pipeline ([evaluate.py](qdrobust/evaluate.py)); ran all 15 main training runs and the test evaluation; split-count analysis; wrote the Abstract, Limitations, Ethical Considerations, and Conclusion; README and final report integration |
+| Zerui Yao | Data download, cleaning, deduplication and hash-based splits; data checks; exploratory analysis and summary statistics; wrote the Introduction, Background and Related Work, and Data sections |
+| Yi Gao | Shared LSTM model and training pipeline ([lstm.py](qdrobust/lstm.py), [training.py](qdrobust/training.py), [train.py](scripts/train.py)); pilot hyperparameter tuning; training curves; architecture figure and Model Architecture section |
+| Kenson Guo | Rasterizer and raster CNN baseline; metrics analysis, paired bootstrap, accuracy breakdowns, confusion matrices, error examples and result plots; Results and Discussion sections |
+
+All members reviewed each other's work, interpreted the results, and revised the report together. Some commits bundle work by more than one member, so this table, not the commit history, is the record of who did what.
+
+
+## Repository guide
+
+| P1 Deliverables            | Behavior and files                                                                                                                                                                                                                                                                          |
+|----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Data download and cleaning | Downloads the simplified drawings, validates stroke coordinates, and removes duplicates. The exclusion table records 181 exclusions among 1,516,243 loaded records. [Preparation script](scripts/prepare_data.py), [Cleaning code](qdrobust/data.py), [Exclusions](results/exclusions.md) |
+| Dataset splits             | Assigns drawings to splits by ID and records the selected originals in manifests covering 40,000 training, 5,000 validation, and 5,000 test drawings. [Manifests](splits/)                                                                                                                  |
+| Feature representation     | Encodes each point as its horizontal and vertical displacement divided by 255, plus a stroke-end flag. [Encoder](qdrobust/transforms.py)                                                                                                                                                    |
+| Exploratory data analysis  | Summarizes point counts, stroke counts, and eligible split locations across all 40,000 training drawings. [EDA results](results/eda_4000.json), [EDA figure](figures/eda_4000.png)                                                                                                         |
+| Verification               | Checks split sizes, ID uniqueness, agreement with the manifests, and reconstruction of coordinates from the encoded displacements. [Data checks](scripts/check_data.py)                                                                                                                     |
+
+| P2 Deliverables                 | Behavior and files                                                                                                                                                                                                                                                                                                                              |
+|---------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Shared LSTM                     | Two packed, forward LSTM layers, 128 hidden units each, and a ten-class head using each drawing's last valid state. [Model](qdrobust/lstm.py), [Architecture figure](figures/architecture.png)                                                                                                                                            |
+| Shared training pipeline        | A single trainer handles all four LSTM conditions and the existing raster CNN. It controls seeded initialization, minibatch order, condition-specific views, clean validation, bias-exempt AdamW decay, gradient clipping, early stopping, and best checkpoints. [Trainer](qdrobust/training.py), [Command-line entry point](scripts/train.py) |
+| Pilot tuning                    | Four ordinary-LSTM fits used the same class-balanced subset, seed 16, and ten-epoch budget. Each processed 2,560 training originals per epoch and was scored on 1,000 clean validation originals. The winning cross-entropy was 1.8940. [Frozen selection and all 40 epoch records](results/lstm_pilot.json)                                    |
+| Training curves and report text | Loss and accuracy curves cover training and clean validation for every candidate. The plotting script also accepts full-run histories. [Curves](figures/lstm_pilot_curves.png), [Plotting script](scripts/plot_training.py)                                                                                 |
+| Verification                    | Checks cover parameter count, optimizer groups, padding invariance, unsorted batch order, transformed sequences longer than 512 points, and reloading pilot checkpoints. [LSTM checks](scripts/check_lstm.py)                                                                                                                                   |
+
+| P3 Deliverables        | Behavior and files                                                                                                                                                                                                                                             |
+|------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Paired transformations | Duplicates the same interior points in both variants. Fragmentation also marks the first copy as a stroke end, giving the pair identical coordinates and lengths. [Transforms](qdrobust/transforms.py)                                                         |
+| Canonicalization       | Joins consecutive strokes that share an endpoint and collapses repeated coordinates within a stroke. [Canonicalization code](qdrobust/transforms.py)                                                                                                           |
+| Training views         | Uses the run seed, epoch, and drawing index to give duplication and boundary augmentation the same point mask and the same decision about whether to transform the drawing. [Training views](qdrobust/variants.py)                                             |
+| Evaluation masks       | Shares point masks across models and seeds. Increasing the selection rate retains the points selected at lower rates. [Evaluation variants](qdrobust/variants.py)                                                                                              |
+| Verification           | Checks on hand-built and real drawings confirm that the variants preserve drawn segments and rasters and produce identical sequences after canonicalization. [Transform checks](scripts/check_transforms.py), [Paired-view checks](scripts/check_variants.py) |
+
+| P4 Deliverables | Behavior and files                                                                                                                                                                                                                                                     |
+|-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Rasterization   | Draws each stroke on a binary 256 x 256 canvas and averages 4 x 4 blocks to produce the CNN’s 64 x 64 input. [Rasterizer](qdrobust/raster.py)                                                                                                                          |
+| Raster examples | Shows one rasterized drawing from each of the ten categories. [Example figure](figures/raster_examples.png)                                                                                                                                                            |
+| CNN baseline    | Uses three convolutional layers, global average pooling, dropout, and a ten-class head with 93,962 trainable parameters in total. [CNN](qdrobust/cnn.py)                                                                                                               |
+| Verification    | Checks that paired transformations produce identical rasters. Model checks cover layer shapes, parameter count, dropout behavior, and identical evaluation logits for identical rasters. [Raster checks](scripts/check_raster.py), [CNN checks](scripts/check_cnn.py) |
 
 
 ## Reproduce from the repository root
@@ -126,7 +357,7 @@ Each run writes `best.pt`, `history.csv`, and `summary.json` under `runs/<condit
 
 The reported main runs (all five conditions, seeds 16, 18, and 20) used Python 3.14.4, PyTorch 2.15.0+cu132, NumPy 2.5.4, and an NVIDIA GeForce RTX 5090 with `--device cuda`. These differ from the pilot environment above and from the versions pinned in `requirements.txt`, so a rerun may not match them exactly. All three CNN runs reached the 50-epoch cap.
 
-Training curves: [ordinary](figures/main_ordinary_curves.png) · [duplication](figures/main_duplication_curves.png) · [boundary](figures/main_boundary_curves.png) · [canonical](figures/main_canonical_curves.png) · [CNN](figures/main_cnn_curves.png)
+Training curves: [ordinary](figures/main_ordinary_curves.png), [duplication](figures/main_duplication_curves.png), [boundary](figures/main_boundary_curves.png), [canonical](figures/main_canonical_curves.png), [CNN](figures/main_cnn_curves.png)
 
 
 ## Evaluate the trained models
@@ -139,7 +370,7 @@ python scripts/evaluate.py --split val     # while debugging
 python scripts/evaluate.py --split test    # final numbers
 ```
 
-Per-drawing predictions go to `results/predictions/<split>/`, which Git ignores. Recorded results: test [table](results/eval_test.md) · [all metrics](results/eval_test.json), validation [table](results/eval_val.md) · [all metrics](results/eval_val.json). [Evaluation code](qdrobust/evaluate.py) · [Command-line entry point](scripts/evaluate.py) · [Checks](scripts/check_evaluate.py)
+Per-drawing predictions go to `results/predictions/<split>/`, which Git ignores. Recorded results: test [table](results/eval_test.md) and [all metrics](results/eval_test.json); validation [table](results/eval_val.md) and [all metrics](results/eval_val.json). [Evaluation code](qdrobust/evaluate.py), [Command-line entry point](scripts/evaluate.py), [Checks](scripts/check_evaluate.py)
 
 
 ## Analyze the test results
@@ -152,17 +383,19 @@ python scripts/breakdown.py       # accuracy by category, point-count bin, and s
 python scripts/plot_errors.py     # confusion matrices and error examples
 python scripts/plot_results.py    # accuracy against the selection rate q
 python scripts/split_counts.py    # realized split counts and unchanged-drawing fractions
+python scripts/plot_architecture.py  # architecture figure (needs only the code, not the data)
 ```
 
 | Script | Output |
 |---|---|
 | [bootstrap.py](scripts/bootstrap.py) | [Bootstrap intervals](results/bootstrap_test.md), from 10,000 resamples of the test drawings |
 | [breakdown.py](scripts/breakdown.py) | [Accuracy by group](results/breakdown_test.md) |
-| [plot_errors.py](scripts/plot_errors.py) | [Confusion matrices](figures/confusion_test.png) · [Error examples](figures/error_examples.png), chosen to show failures rather than sampled at random |
+| [plot_errors.py](scripts/plot_errors.py) | [Confusion matrices](figures/confusion_test.png), [Error examples](figures/error_examples.png), chosen to show failures rather than sampled at random |
 | [plot_results.py](scripts/plot_results.py) | [Accuracy against q](figures/accuracy_vs_q.png) |
 | [split_counts.py](scripts/split_counts.py) | [Split counts](results/split_counts_test.md) |
+| [plot_architecture.py](scripts/plot_architecture.py) | [Architecture figure](figures/architecture.png) |
 
 
 ## Dataset from Google Creative Lab
 
-Drawings come from Google Creative Lab's Quick, Draw! Dataset under CC BY 4.0. The project filters and partitions simplified strokes, encodes normalized displacements, and constructs paired boundary and duplication variants and raster inputs. [Dataset](https://github.com/googlecreativelab/quickdraw-dataset) · [License](https://creativecommons.org/licenses/by/4.0/)
+Drawings come from Google Creative Lab's Quick, Draw! Dataset under CC BY 4.0. The project filters and partitions simplified strokes, encodes normalized displacements, and constructs paired boundary and duplication variants and raster inputs. [Dataset](https://github.com/googlecreativelab/quickdraw-dataset), [License](https://creativecommons.org/licenses/by/4.0/)
